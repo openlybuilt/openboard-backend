@@ -11,6 +11,28 @@ const MAX_BODY_BYTES=2_000_000;
 const TRASH_RETENTION_MS=30*24*60*60*1000;
 const ID=/^[a-zA-Z0-9_-]{1,100}$/;
 
+async function readLimitedText(request:Request, maxBytes:number):Promise<string|null> {
+ if(!request.body)return '';
+ const reader=request.body.getReader();
+ const decoder=new TextDecoder();
+ let bytes=0;
+ let text='';
+ try {
+  while(true) {
+   const {done,value}=await reader.read();
+   if(done)return text+decoder.decode();
+   bytes+=value.byteLength;
+   if(bytes>maxBytes) {
+    void reader.cancel().catch(()=>{});
+    return null;
+   }
+   text+=decoder.decode(value,{stream:true});
+  }
+ } finally {
+  reader.releaseLock();
+ }
+}
+
 async function purgeExpiredBoards(env:Env,now=Date.now()) {
  await env.DB.prepare('DELETE FROM boards WHERE deleted_at IS NOT NULL AND deleted_at <= ?').bind(now-TRASH_RETENTION_MS).run();
 }
@@ -47,8 +69,8 @@ export default {
      return new Response(null,{status:204,headers:cors});
     }
     if(request.method==='PUT'){
-     const body=await request.text();
-     if(new TextEncoder().encode(body).byteLength>1024)return reply({error:'Folder is too large'},413);
+     const body=await readLimitedText(request,1024);
+     if(body===null)return reply({error:'Folder is too large'},413);
      let folder:unknown;
      try{folder=JSON.parse(body)}catch{return reply({error:'Invalid JSON'},400)}
      if(!folder||typeof folder!=='object'||Array.isArray(folder))return reply({error:'Invalid folder'},400);
@@ -79,8 +101,8 @@ export default {
     return new Response(null,{status:204,headers:cors});
    }
    if(request.method==='PUT'){
-    const body=await request.text();
-    if(new TextEncoder().encode(body).byteLength>MAX_BODY_BYTES)return reply({error:'Board is too large'},413);
+    const body=await readLimitedText(request,MAX_BODY_BYTES);
+    if(body===null)return reply({error:'Board is too large'},413);
     let board:Record<string,unknown>;
     try{board=JSON.parse(body)}catch{return reply({error:'Invalid JSON'},400)}
     if(!board||Array.isArray(board)||typeof board!=='object'||board.id!==id||!ID.test(id)||typeof board.name!=='string'||board.name.length>100||typeof board.updatedAt!=='number'||!Number.isFinite(board.updatedAt)||!Array.isArray(board.nodes)||!Array.isArray(board.edges))return reply({error:'Invalid board'},400);
